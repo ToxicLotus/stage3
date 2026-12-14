@@ -23,11 +23,11 @@ from core.entities.property.entity_types import EntityType
 from core.interfaces.pose_solver import PoseSolver, register_pose_solver
 from custom.components.armor_solvers import get_solver
 
-
+#注册
 @register_pose_solver("yours")
 class YourPoseSolver(PoseSolver):
     description = "我的方案：单板 PnP + C'→G 换系"
-
+#初始化
     def __init__(self):
         self.solver = get_solver(cfg.sim.pnp_method)
         self.frame = str(cfg.sim.frame).upper()
@@ -39,7 +39,7 @@ class YourPoseSolver(PoseSolver):
         if entity_type == EntityType.Outpost:
             return self._outpost_tilt
         return self._robot_tilt
-
+#每帧准备
     def solve(self, frame, self_state) -> Observation:
         t = float(frame.timestamp)
         obs = []
@@ -48,13 +48,13 @@ class YourPoseSolver(PoseSolver):
         M = rpy_to_R(self_state.camera.rpy)          # 相机系 C1 -> 绝对相机系 C'
         cam_in_gimbal = (np.asarray(self_state.camera.pos, float)
                          - np.asarray(self_state.gimbal.pos, float))
-
+#遍历+过滤
         for det in frame.detections:
             if det.entity_type == EntityType.Rune:
                 continue                              # 能量机关是圆靶，不走单板 PnP
             if det.image_points_2d is None:
                 continue                              # 没有四角点，跳过
-
+#PnP
             pos_c, rpy_c = self.solver.estimate(
                 camera_k=K,
                 armor_size=det.armor_size,
@@ -71,7 +71,7 @@ class YourPoseSolver(PoseSolver):
             # 默认 frame="G"；只有显式配成 W 才再加云台世界坐标
             if self.frame == "W":
                 pos_g = pos_g + np.asarray(self_state.gimbal.pos, float)
-
+#打包
             obs.append(ArmorObservation(
                 entity_type=det.entity_type,
                 rel_pos=pos_g,

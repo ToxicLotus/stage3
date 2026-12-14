@@ -53,7 +53,7 @@ class YourTracker(Tracker):
         self._last_cmd_pitch = None
         self._yaw_rate = 0.0
         self._pitch_rate = 0.0
-
+#复位
     def reset(self):
         self.traj.reset()
         self.ekf = None
@@ -79,10 +79,19 @@ class YourTracker(Tracker):
         self._yaw_rate = 0.0
         self._pitch_rate = 0.0
 
-    def _predict(self, dt):
-        """匀速模型：p' = p + v·dt，v' = v。"""
+    @staticmethod
+    def _transition(dt):
+        """匀速模型的状态转移矩阵 F(dt)：p' = p + v·dt，v' = v。
+
+        EKF 的 predict 和瞄点前推共用这一个 F，避免两处模型各写一份、日后漂开。
+        """
         F = np.eye(6)
         F[:3, 3:] = np.eye(3) * dt
+        return F
+
+    def _predict(self, dt):
+        """用 F(dt) 把状态推进一步，并传播协方差 P。"""
+        F = self._transition(dt)
         q = ACCEL_NOISE
         Q = np.zeros((6, 6))
         Q[:3, :3] = np.eye(3) * (q * dt ** 4 / 4.0)
@@ -90,6 +99,10 @@ class YourTracker(Tracker):
         Q[3:, :3] = np.eye(3) * (q * dt ** 3 / 2.0)
         Q[3:, 3:] = np.eye(3) * (q * dt ** 2)
         self.ekf.predict(F=F, Q=Q)
+
+    def _extrapolate(self, dt):
+        """把当前后验 x 外推到 t+dt（不修改滤波器）：aim = F(dt)·x。"""
+        return self._transition(dt) @ self.ekf.x
 
     def _update(self, z):
         """测量只有位置：H 把速度那三维遮掉。"""
@@ -136,7 +149,7 @@ class YourTracker(Tracker):
             return TargetType.RUNE
         return TargetType.ROBOT
 
-    # ---------------------------------------------------------- 主入口
+    # ---------------------------------------------------------- 主入口step
     def step(self, obs, self_state) -> List[Prediction]:
         if obs is None or not obs.obs_armors:
             if self._was_tracking:
@@ -149,7 +162,7 @@ class YourTracker(Tracker):
                     target_type=self._last_type,
                     center=np.zeros(3), armors=[],
                     timestamp=float(obs.timestamp) if obs is not None else 0.0,
-                    is_tracking=False,
+                    is_tracking=False,#无目标则停止渲染
                 )]
             return []
 
@@ -178,20 +191,25 @@ class YourTracker(Tracker):
                     self._new_filter(z)  # 换目标/跳变
                 else:
                     self._update(z)
-
+#取状态
         pos = self.ekf.x[:3].copy()
         vel = self.ekf.x[3:].copy()
 
-        # 2) 前推 + 弹道解算（飞行时间依赖瞄准点，所以迭代两次）
+        # 2) 前推 + 弹道解算：aim 用 EKF 的状态转移 F(Δ)·x 算，和滤波器同源
         fly = 0.10
-        aim = pos + vel * (fly + FIRE_DELAY)
+        aim = None
         yaw = pitch_up = None
-        for _ in range(2):
+        for _ in range(4):
+            aim = self._extrapolate(fly + FIRE_DELAY)[:3]
             sol = self.traj.solve_aim(aim, self_state)
             if sol is None:
                 return []
-            yaw, pitch_up, fly = sol
-            aim = pos + vel * (float(fly) + FIRE_DELAY)
+            yaw, pitch_up, fly_new = sol
+            if abs(float(fly_new) - fly) < 1e-4:
+                fly = float(fly_new)
+                break
+            fly = float(fly_new)
+        # 循环结束时 aim 与 yaw/pitch 是同一轮 solve 的；不再改 aim，避免瞄点和角度对不上
 
         # 前馈：瞄点角速度。没有它，外环 ki=0 的云台追匀速瞄点会有 ω/kp 的稳态滞后
         if self._last_cmd_t is not None and t > self._last_cmd_t + 1e-6:
